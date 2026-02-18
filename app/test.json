@@ -1,0 +1,25 @@
+{
+    "settings": {
+        "settingName":"settingValue",
+        "settingName2":"settingValue2"
+     }
+    "nodes": [
+        {
+            "id": "0",
+            "title": "string",
+            "text": "string",
+            "effects": [Effect, Effect2],
+            "background": "imageUrl",
+            "sound": "soundUrl",
+            "choices": [
+                {
+                    "text": "string",
+                    "next": "nodeId",
+                    "condition": Condition
+                },
+            ],
+            "color": Color,
+            "tags": ["string", "string"...]
+        },
+    ]
+}
