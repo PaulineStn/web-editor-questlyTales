@@ -16,7 +16,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { buildExportPayload, parseImportPayload } from "./mapper";
+import { areEdgeConditionsMet, formatEdgeConditionsLabel, parseImportPayload } from "./mapper";
 import { useScenarioStore } from "./store";
 import { TREE_STORAGE_KEY, type TreeNodeData } from "./types";
 import Toolbar from "./Toolbar";
@@ -83,6 +83,15 @@ function TreeNodeComponent({ id, data, selected }: NodeProps<Node<TreeNodeData>>
               {data.description.length > 90 ? `${data.description.slice(0, 90)}...` : data.description}
             </div>
           )}
+          {data.actions.length > 0 && (
+            <div style={{ fontSize: 11, color: "#0f766e", marginBottom: 8 }}>
+              {data.actions
+                .slice(0, 2)
+                .map((action) => `${action.stat} ${action.value >= 0 ? "+" : ""}${action.value}`)
+                .join(" | ")}
+              {data.actions.length > 2 ? ` (+${data.actions.length - 2})` : ""}
+            </div>
+          )}
         </>
       )}
       <div style={{ display: "flex", gap: 8 }}>
@@ -118,13 +127,18 @@ function TreeFlowInner() {
   const nodes = useScenarioStore((state) => state.nodes);
   const edges = useScenarioStore((state) => state.edges);
   const rootId = useScenarioStore((state) => state.rootId);
+  const scenarioInfo = useScenarioStore((state) => state.scenarioInfo);
+  const config = useScenarioStore((state) => state.config);
   const selectedNodeId = useScenarioStore((state) => state.selectedNodeId);
+  const selectedEdgeId = useScenarioStore((state) => state.selectedEdgeId);
   const onNodesChange = useScenarioStore((state) => state.onNodesChange);
   const onEdgesChange = useScenarioStore((state) => state.onEdgesChange);
   const setSelectedNodeId = useScenarioStore((state) => state.setSelectedNodeId);
+  const setSelectedEdgeId = useScenarioStore((state) => state.setSelectedEdgeId);
   const connectNodes = useScenarioStore((state) => state.connectNodes);
   const addChild = useScenarioStore((state) => state.addChild);
   const importFromRawJson = useScenarioStore((state) => state.importFromRawJson);
+  const updateScenarioInfo = useScenarioStore((state) => state.updateScenarioInfo);
   const exportPayload = useScenarioStore((state) => state.exportPayload);
   const resetTree = useScenarioStore((state) => state.resetTree);
   const hydrateFromPayload = useScenarioStore((state) => state.hydrateFromPayload);
@@ -144,15 +158,37 @@ function TreeFlowInner() {
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
-      const payload = buildExportPayload(nodes, edges, rootId);
+      const payload = exportPayload();
       localStorage.setItem(TREE_STORAGE_KEY, JSON.stringify(payload));
     }, 350);
     return () => window.clearTimeout(timeout);
-  }, [nodes, edges, rootId]);
+  }, [nodes, edges, rootId, exportPayload]);
 
   const decoratedNodes = useMemo(
     () => nodes.map((node) => ({ ...node, selected: node.id === selectedNodeId })),
     [nodes, selectedNodeId]
+  );
+  const decoratedEdges = useMemo(
+    () =>
+      edges.map((edge) => {
+        const isAvailable = areEdgeConditionsMet(edge.data, (stat) =>
+          config.stats[stat].enabled ? config.stats[stat].initial : null
+        );
+        const conditionsLabel = formatEdgeConditionsLabel(edge.data);
+        const isSelected = edge.id === selectedEdgeId;
+        return {
+          ...edge,
+          selected: isSelected,
+          label: conditionsLabel ? `Req: ${conditionsLabel}` : "",
+          style: {
+            stroke: isSelected ? "#0f766e" : isAvailable ? "#475569" : "#94a3b8",
+            strokeWidth: isSelected ? 3 : 2,
+            strokeDasharray: isAvailable ? "0" : "6 4",
+          },
+          labelStyle: { fill: isAvailable ? "#334155" : "#6b7280", fontSize: 11 },
+        };
+      }),
+    [edges, config.stats, selectedEdgeId]
   );
 
   const onConnect = useCallback(
@@ -177,21 +213,27 @@ function TreeFlowInner() {
       <Toolbar
         onExport={() => exportPayload()}
         onImport={(raw) => importFromRawJson(raw)}
+        scenarioInfo={scenarioInfo}
+        onSaveScenarioInfo={updateScenarioInfo}
         onReset={resetTree}
       />
       <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 320px", minHeight: 0 }}>
         <div style={{ width: "100%", height: "100%" }}>
           <ReactFlow
             nodes={decoratedNodes}
-            edges={edges}
+            edges={decoratedEdges}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onConnectEnd={onConnectEnd}
+            onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
             onInit={setRf}
             onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-            onPaneClick={() => setSelectedNodeId(null)}
+            onPaneClick={() => {
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
+            }}
             fitView
             fitViewOptions={{ padding: 0.24 }}
           >

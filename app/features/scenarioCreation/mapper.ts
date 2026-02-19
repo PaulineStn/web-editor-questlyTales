@@ -1,9 +1,15 @@
 import type { XYPosition } from "@xyflow/react";
 import type {
+  EdgeCondition,
   ExportedTreeEdge,
   ExportedTreeNode,
   ImportResult,
+  NodeAction,
+  ScenarioInfo,
+  StoryGenre,
+  StoryConfig,
   TreeEdge,
+  TreeEdgeData,
   TreeExport,
   TreeNode,
 } from "./types";
@@ -11,6 +17,40 @@ import type {
 const NODE_WIDTH = 240;
 const LEVEL_GAP_X = 320;
 const LEVEL_GAP_Y = 140;
+
+export const DEFAULT_STORY_CONFIG: StoryConfig = {
+  stats: {
+    life: { enabled: true, initial: 100 },
+    gold: { enabled: false, initial: 0 },
+  },
+};
+
+export const DEFAULT_SCENARIO_INFO: ScenarioInfo = {
+  title: "Nouveau scenario",
+  language: "fr",
+  description: "",
+  tags: [],
+  genre: "FANTASY",
+};
+
+export function cloneStoryConfig(config: StoryConfig = DEFAULT_STORY_CONFIG): StoryConfig {
+  return {
+    stats: {
+      life: { ...config.stats.life },
+      gold: { ...config.stats.gold },
+    },
+  };
+}
+
+export function cloneScenarioInfo(info: ScenarioInfo = DEFAULT_SCENARIO_INFO): ScenarioInfo {
+  return {
+    title: info.title,
+    language: info.language,
+    description: info.description,
+    tags: [...info.tags],
+    genre: info.genre,
+  };
+}
 
 export function makeId(prefix = "node"): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -27,10 +67,18 @@ export function createRootNode(): TreeNode {
     data: {
       label: "Racine",
       description: "Debut de l'histoire.",
+      actions: [],
       createdAt: new Date().toISOString(),
       parentId: null,
       isEditing: false,
     },
+  };
+}
+
+export function createDefaultEdgeData(): TreeEdgeData {
+  return {
+    conditionMode: "all",
+    conditions: [],
   };
 }
 
@@ -104,6 +152,49 @@ export function findDescendants(startId: string, edges: TreeEdge[]): Set<string>
   return descendants;
 }
 
+export function formatEdgeConditionsLabel(data?: TreeEdgeData): string {
+  if (!data || data.conditions.length === 0) return "";
+  const joiner = data.conditionMode === "any" ? " OR " : " AND ";
+  return data.conditions
+    .map((condition) => `${condition.stat} ${condition.op} ${condition.value}`)
+    .join(joiner);
+}
+
+function testCondition(playerValue: number, condition: EdgeCondition): boolean {
+  switch (condition.op) {
+    case ">=":
+      return playerValue >= condition.value;
+    case ">":
+      return playerValue > condition.value;
+    case "<=":
+      return playerValue <= condition.value;
+    case "<":
+      return playerValue < condition.value;
+    case "==":
+      return playerValue === condition.value;
+    case "!=":
+      return playerValue !== condition.value;
+    default:
+      return false;
+  }
+}
+
+export function areEdgeConditionsMet(
+  data: TreeEdgeData | undefined,
+  getStatValue: (stat: "life" | "gold") => number | null
+): boolean {
+  if (!data || data.conditions.length === 0) return true;
+
+  const results = data.conditions.map((condition) => {
+    const value = getStatValue(condition.stat);
+    if (value === null) return false;
+    return testCondition(value, condition);
+  });
+
+  if (data.conditionMode === "any") return results.some(Boolean);
+  return results.every(Boolean);
+}
+
 export function layoutAsTree(nodes: TreeNode[], edges: TreeEdge[], rootId: string): TreeNode[] {
   if (nodes.length === 0) return nodes;
 
@@ -167,7 +258,13 @@ export function layoutAsTree(nodes: TreeNode[], edges: TreeEdge[], rootId: strin
   }));
 }
 
-export function buildExportPayload(nodes: TreeNode[], edges: TreeEdge[], rootId: string): TreeExport {
+export function buildExportPayload(
+  nodes: TreeNode[],
+  edges: TreeEdge[],
+  rootId: string,
+  config: StoryConfig,
+  scenarioInfo: ScenarioInfo
+): TreeExport {
   const parentByNode = buildParentMap(edges);
   const childrenByNode = buildChildrenMap(edges);
 
@@ -175,6 +272,7 @@ export function buildExportPayload(nodes: TreeNode[], edges: TreeEdge[], rootId:
     id: node.id,
     label: node.data.label,
     description: node.data.description,
+    actions: node.data.actions,
     parentId: parentByNode.get(node.id) ?? node.data.parentId ?? null,
     childrenIds: childrenByNode.get(node.id) ?? [],
     position: node.position,
@@ -184,11 +282,15 @@ export function buildExportPayload(nodes: TreeNode[], edges: TreeEdge[], rootId:
     id: edge.id,
     source: edge.source,
     target: edge.target,
+    conditionMode: edge.data?.conditionMode ?? "all",
+    conditions: edge.data?.conditions ?? [],
   }));
 
   return {
     version: 1,
     rootId,
+    scenarioInfo,
+    config,
     nodes: exportedNodes,
     edges: exportedEdges,
   };
@@ -217,6 +319,36 @@ export function parseImportPayload(raw: string): ImportResult {
   if (!candidate.rootId || typeof candidate.rootId !== "string") {
     return { ok: false, error: "rootId est requis." };
   }
+  if (candidate.scenarioInfo !== undefined) {
+    const info = candidate.scenarioInfo as ScenarioInfo;
+    const validGenres: StoryGenre[] = ["FANTASY", "SCI_FI", "HORROR", "MYSTERY", "ADVENTURE", "ROMANCE"];
+    const validLanguages = ["fr", "en", "es", "de", "it", "pt"];
+    if (!info || typeof info !== "object") {
+      return { ok: false, error: "scenarioInfo est invalide." };
+    }
+    if (
+      typeof info.title !== "string" ||
+      typeof info.description !== "string" ||
+      !Array.isArray(info.tags) ||
+      info.tags.some((tag) => typeof tag !== "string") ||
+      !validLanguages.includes(info.language) ||
+      !validGenres.includes(info.genre)
+    ) {
+      return { ok: false, error: "scenarioInfo contient des champs invalides." };
+    }
+  }
+  if (candidate.config !== undefined) {
+    const stats = (candidate.config as StoryConfig).stats;
+    if (!stats || typeof stats !== "object") {
+      return { ok: false, error: "config.stats est invalide." };
+    }
+    for (const key of ["life", "gold"] as const) {
+      const conf = stats[key];
+      if (!conf || typeof conf.enabled !== "boolean" || typeof conf.initial !== "number") {
+        return { ok: false, error: `config.stats.${key} est invalide.` };
+      }
+    }
+  }
 
   const ids = new Set<string>();
   for (const node of candidate.nodes) {
@@ -227,6 +359,23 @@ export function parseImportPayload(raw: string): ImportResult {
     }
     if (typedNode.description !== undefined && typeof typedNode.description !== "string") {
       return { ok: false, error: "Le champ description d'un noeud doit etre une chaine." };
+    }
+    if (typedNode.actions !== undefined) {
+      if (!Array.isArray(typedNode.actions)) {
+        return { ok: false, error: "Le champ actions d'un noeud doit etre une liste." };
+      }
+      for (const action of typedNode.actions) {
+        if (
+          !action ||
+          typeof action !== "object" ||
+          (action as NodeAction).type !== "stat_delta" ||
+          typeof (action as NodeAction).id !== "string" ||
+          !["life", "gold"].includes((action as NodeAction).stat) ||
+          typeof (action as NodeAction).value !== "number"
+        ) {
+          return { ok: false, error: "Une action de noeud est invalide." };
+        }
+      }
     }
     if (
       typedNode.childrenIds !== undefined &&
@@ -250,6 +399,30 @@ export function parseImportPayload(raw: string): ImportResult {
     if (!typedEdge.id || !typedEdge.source || !typedEdge.target) {
       return { ok: false, error: "Chaque arete doit avoir id, source, target." };
     }
+    if (
+      typedEdge.conditionMode !== undefined &&
+      typedEdge.conditionMode !== "all" &&
+      typedEdge.conditionMode !== "any"
+    ) {
+      return { ok: false, error: "Le champ conditionMode d'une arete est invalide." };
+    }
+    if (typedEdge.conditions !== undefined) {
+      if (!Array.isArray(typedEdge.conditions)) {
+        return { ok: false, error: "Le champ conditions d'une arete doit etre une liste." };
+      }
+      for (const condition of typedEdge.conditions) {
+        if (
+          !condition ||
+          typeof condition !== "object" ||
+          typeof (condition as EdgeCondition).id !== "string" ||
+          !["life", "gold"].includes((condition as EdgeCondition).stat) ||
+          ![">=", ">", "<=", "<", "==", "!="].includes((condition as EdgeCondition).op) ||
+          typeof (condition as EdgeCondition).value !== "number"
+        ) {
+          return { ok: false, error: "Une condition d'arete est invalide." };
+        }
+      }
+    }
     if (!ids.has(typedEdge.source) || !ids.has(typedEdge.target)) {
       return { ok: false, error: "Une arete reference un noeud inexistant." };
     }
@@ -258,7 +431,13 @@ export function parseImportPayload(raw: string): ImportResult {
   return { ok: true, value: candidate as TreeExport };
 }
 
-export function fromExportPayload(data: TreeExport): { nodes: TreeNode[]; edges: TreeEdge[]; rootId: string } {
+export function fromExportPayload(data: TreeExport): {
+  nodes: TreeNode[];
+  edges: TreeEdge[];
+  rootId: string;
+  config: StoryConfig;
+  scenarioInfo: ScenarioInfo;
+} {
   const nodes: TreeNode[] = data.nodes.map((node) => ({
     id: node.id,
     type: "treeNode",
@@ -266,6 +445,7 @@ export function fromExportPayload(data: TreeExport): { nodes: TreeNode[]; edges:
     data: {
       label: node.label,
       description: typeof node.description === "string" ? node.description : "",
+      actions: Array.isArray(node.actions) ? node.actions : [],
       createdAt: new Date().toISOString(),
       parentId: node.parentId ?? null,
       isEditing: false,
@@ -278,7 +458,17 @@ export function fromExportPayload(data: TreeExport): { nodes: TreeNode[]; edges:
     target: edge.target,
     type: "smoothstep",
     animated: false,
+    data: {
+      conditionMode: edge.conditionMode ?? "all",
+      conditions: Array.isArray(edge.conditions) ? edge.conditions : [],
+    },
   }));
 
-  return { nodes, edges, rootId: data.rootId };
+  return {
+    nodes,
+    edges,
+    rootId: data.rootId,
+    scenarioInfo: cloneScenarioInfo(data.scenarioInfo ?? DEFAULT_SCENARIO_INFO),
+    config: cloneStoryConfig(data.config ?? DEFAULT_STORY_CONFIG),
+  };
 }
